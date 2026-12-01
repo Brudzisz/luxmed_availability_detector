@@ -1,10 +1,17 @@
-importScripts("./monitor-store.js");
+importScripts("./monitor-machine.js", "./monitor-store.js");
 
 const {
   read: readMonitorState,
   update: setMonitorState,
   getDoctorFilter
 } = globalThis.LuxMedMonitorStore;
+const {
+  EVENT,
+  PAGE_ACTION,
+  STATUS,
+  classifyPage,
+  transition
+} = globalThis.LuxMedMonitorMachine;
 const REFRESH_ALARM = "luxmed-refresh";
 const MONITOR_CHECK_INTERVAL_MINUTES = 1;
 const MONITOR_CHECK_INTERVAL_MS = MONITOR_CHECK_INTERVAL_MINUTES * 60 * 1000;
@@ -12,6 +19,24 @@ const SEARCH_RETRY_DELAY_MS = 1000;
 const PAGE_STABILITY_DELAY_MS = 1000;
 const alertingTabs = new Set();
 const pendingStartTabs = new Set();
+let monitorEventQueue = Promise.resolve();
+
+function dispatchMonitorEvent(type, details = {}) {
+  const operation = monitorEventQueue.then(async () => {
+    const current = await readMonitorState();
+    const next = transition(current, {
+      ...details,
+      type,
+      at: Date.now()
+    });
+    if (next !== current) {
+      await setMonitorState(next);
+    }
+    return next;
+  });
+  monitorEventQueue = operation.catch(() => undefined);
+  return operation;
+}
 
 async function ensureRefreshAlarm() {
   const state = await readMonitorState();
@@ -99,15 +124,12 @@ async function sendTabMessage(tabId, message) {
   }
 }
 
-async function stopMonitoring(status = "stopped") {
+async function stopMonitoring(status = STATUS.STOPPED) {
   await chrome.alarms.clear(REFRESH_ALARM);
-  await setMonitorState({
-    enabled: false,
-    pendingStart: false,
-    resultPageReady: false,
-    status,
-    lastAvailability: "unknown"
-  });
+  if (status !== STATUS.STOPPED) {
+    throw new Error(`Unknown stop status: ${status}`);
+  }
+  await dispatchMonitorEvent(EVENT.STOP);
 }
 
 async function createAudioDocument() {
@@ -137,13 +159,7 @@ async function playAlert() {
 
 async function restoreRecentSearch(tabId) {
   try {
-    await setMonitorState({
-      status: "selecting-service",
-      pendingStart: false,
-      resultPageReady: false,
-      lastAvailability: "unknown",
-      lastCheckedAt: Date.now()
-    });
+    await dispatchMonitorEvent(EVENT.SERVICE_SELECTION_STARTED, { tabId });
     await scheduleNextCheck();
     const doctorFilter = await getDoctorFilter();
     const result = await sendTabMessage(tabId, {
@@ -155,12 +171,9 @@ async function restoreRecentSearch(tabId) {
       throw new Error(result?.error ?? "Nie udało się wybrać ostatniej usługi.");
     }
   } catch (error) {
-    await setMonitorState({
-      status: "page-not-detected",
-      pendingStart: false,
-      resultPageReady: false,
-      error: error instanceof Error ? error.message : String(error),
-      lastCheckedAt: Date.now()
+    await dispatchMonitorEvent(EVENT.PAGE_NOT_DETECTED, {
+      tabId,
+      error: error instanceof Error ? error.message : String(error)
     });
     await scheduleNextCheck();
   }
@@ -179,29 +192,20 @@ async function submitSearch(tabId) {
     }
     return true;
   } catch (error) {
-    await setMonitorState({
-      status: "search-error",
-      pendingStart: false,
-      resultPageReady: false,
-      error: error instanceof Error ? error.message : String(error),
-      lastCheckedAt: Date.now()
+    await dispatchMonitorEvent(EVENT.SEARCH_FAILED, {
+      tabId,
+      error: error instanceof Error ? error.message : String(error)
     });
     await scheduleNextCheck();
     return false;
   }
 }
 
-async function setSearchingStatus({ clearAlarm = false } = {}) {
+async function setSearchingStatus({ clearAlarm = false, tabId } = {}) {
   if (clearAlarm) {
     await chrome.alarms.clear(REFRESH_ALARM);
   }
-  await setMonitorState({
-    status: "searching",
-    pendingStart: false,
-    resultPageReady: false,
-    lastAvailability: "unknown",
-    lastCheckedAt: Date.now()
-  });
+  await dispatchMonitorEvent(EVENT.SEARCHING, { tabId });
   await scheduleNextCheck();
 }
 
@@ -214,17 +218,11 @@ async function handleSearchStatus(pageState, tabId) {
   ) {
     return;
   }
-  await setSearchingStatus();
+  await setSearchingStatus({ tabId });
 }
 
-async function handleNoTermsStatus(scheduleCheck) {
-  await setMonitorState({
-    status: "no-terms",
-    pendingStart: false,
-    resultPageReady: true,
-    lastAvailability: "no-terms",
-    lastCheckedAt: Date.now()
-  });
+async function handleNoTermsStatus(scheduleCheck, tabId) {
+  await dispatchMonitorEvent(EVENT.NO_TERMS, { tabId });
   if (scheduleCheck) {
     await scheduleNextCheck();
   }
@@ -248,12 +246,9 @@ async function dismissPagePrompt(tabId) {
     }
     await handlePageStatus(pageState, tabId);
   } catch (error) {
-    await setMonitorState({
-      status: "page-not-detected",
-      pendingStart: false,
-      resultPageReady: false,
-      error: error instanceof Error ? error.message : String(error),
-      lastCheckedAt: Date.now()
+    await dispatchMonitorEvent(EVENT.PAGE_NOT_DETECTED, {
+      tabId,
+      error: error instanceof Error ? error.message : String(error)
     });
     await scheduleNextCheck();
   }
@@ -262,18 +257,14 @@ async function dismissPagePrompt(tabId) {
 async function handleAvailableSlots(state, tabId) {
   await chrome.alarms.clear(REFRESH_ALARM);
   const shouldAlert =
-    state.lastAvailability !== "available" && !alertingTabs.has(tabId);
+    state.lastAvailability !== STATUS.AVAILABLE && !alertingTabs.has(tabId);
   if (shouldAlert) {
     alertingTabs.add(tabId);
   }
-  await setMonitorState({
-    enabled: false,
-    pendingStart: false,
-    status: "available",
-    resultPageReady: true,
-    lastAvailability: "available",
-    lastCheckedAt: Date.now()
-  });
+  const nextState = await dispatchMonitorEvent(EVENT.AVAILABLE, { tabId });
+  if (nextState.status !== STATUS.AVAILABLE) {
+    return;
+  }
 
   if (!shouldAlert) {
     return;
@@ -282,8 +273,8 @@ async function handleAvailableSlots(state, tabId) {
   try {
     await playAlert();
   } catch (error) {
-    await setMonitorState({
-      status: "audio-error",
+    await dispatchMonitorEvent(EVENT.AUDIO_FAILED, {
+      tabId,
       error: error instanceof Error ? error.message : String(error)
     });
   } finally {
@@ -297,68 +288,41 @@ async function handlePageStatus(pageState, tabId, { scheduleCheck = true } = {})
     return;
   }
 
-  if (pageState?.isSelectingService) {
-    return;
+  const decision = classifyPage(state, pageState);
+  switch (decision.action) {
+    case PAGE_ACTION.WAIT:
+      return;
+    case PAGE_ACTION.DISMISS_PROMPT:
+      await dismissPagePrompt(tabId);
+      return;
+    case PAGE_ACTION.RESTORE_RECENT_SEARCH:
+      await restoreRecentSearch(tabId);
+      return;
+    case PAGE_ACTION.HANDLE_NO_TERMS:
+      await handleNoTermsStatus(scheduleCheck, tabId);
+      return;
+    case PAGE_ACTION.HANDLE_SEARCH_FORM:
+      await handleSearchStatus(pageState, tabId);
+      return;
+    case PAGE_ACTION.SEARCHING:
+      await setSearchingStatus({
+        clearAlarm: decision.clearAlarm === true,
+        tabId
+      });
+      return;
+    case PAGE_ACTION.PAGE_NOT_DETECTED:
+      await dispatchMonitorEvent(EVENT.PAGE_NOT_DETECTED, {
+        tabId,
+        error: decision.error
+      });
+      await scheduleNextCheck();
+      return;
+    case PAGE_ACTION.AVAILABLE:
+      await handleAvailableSlots(state, tabId);
+      return;
+    default:
+      throw new Error(`Unknown page action: ${decision.action}`);
   }
-
-  if (pageState?.hasSkipAppointmentPrompt) {
-    await dismissPagePrompt(tabId);
-    return;
-  }
-
-  const shouldRestoreRecentSearch =
-    pageState?.hasRecentSearch &&
-    !pageState?.hasNoTermsMessage &&
-    !pageState?.hasResultsReady &&
-    (!pageState?.hasSearchForm ||
-      state.status === "refreshing" ||
-      state.status === "checking");
-  if (shouldRestoreRecentSearch) {
-    await restoreRecentSearch(tabId);
-    return;
-  }
-
-  if (pageState?.hasNoTermsMessage && pageState?.hasResultsReady) {
-    await handleNoTermsStatus(scheduleCheck);
-    return;
-  }
-
-  if (pageState?.hasSearchForm || pageState?.isSubmittingSearch) {
-    await handleSearchStatus(pageState, tabId);
-    return;
-  }
-
-  if (pageState?.isAppointmentPage && !pageState?.hasResultsReady) {
-    await setSearchingStatus({ clearAlarm: true });
-    return;
-  }
-
-  if (
-    (state.status === "refreshing" || state.status === "selecting-service") &&
-    !pageState?.hasAppointmentCue
-  ) {
-    return;
-  }
-
-  if (!pageState?.isAppointmentPage) {
-    await setMonitorState({
-      status: "page-not-detected",
-      pendingStart: false,
-      resultPageReady: false,
-      lastAvailability: "unknown",
-      lastCheckedAt: Date.now(),
-      error: "Nie rozpoznano etapu wyszukiwania. Ponawiam sprawdzanie."
-    });
-    await scheduleNextCheck();
-    return;
-  }
-
-  if (!pageState?.hasAvailableSlots || !pageState?.hasResultsReady) {
-    await setSearchingStatus();
-    return;
-  }
-
-  await handleAvailableSlots(state, tabId);
 }
 
 async function handlePendingMonitorStart(pageState, tabId) {
@@ -376,11 +340,7 @@ async function handlePendingMonitorStart(pageState, tabId) {
       return true;
     }
 
-    await setMonitorState({
-      enabled: true,
-      pendingStart: false,
-      status: "checking"
-    });
+    await dispatchMonitorEvent(EVENT.START_CONFIRMED, { tabId });
     await handlePageStatus(pageState, tabId);
     return true;
   } finally {
@@ -393,7 +353,9 @@ async function updateInactiveResultStatus(pageState, tabId, state) {
     state.enabled ||
     state.pendingStart ||
     state.tabId !== tabId ||
-    !["available", "no-terms", "audio-error"].includes(state.status)
+    ![STATUS.AVAILABLE, STATUS.NO_TERMS, STATUS.AUDIO_ERROR].includes(
+      state.status
+    )
   ) {
     return;
   }
@@ -402,20 +364,15 @@ async function updateInactiveResultStatus(pageState, tabId, state) {
     pageState?.isAppointmentPage && pageState?.hasResultsReady;
   const status = isResultsPage
     ? pageState.hasNoTermsMessage
-      ? "no-terms"
+      ? STATUS.NO_TERMS
       : pageState.hasAvailableSlots
-        ? "available"
-        : "stopped"
-    : "stopped";
-  await setMonitorState({
-    status,
-    resultPageReady: status === "available" || status === "no-terms",
-    lastAvailability:
-      status === "available" || status === "no-terms" ? status : "unknown"
-  });
+        ? STATUS.AVAILABLE
+        : STATUS.STOPPED
+    : STATUS.STOPPED;
+  await dispatchMonitorEvent(EVENT.INACTIVE_RESULT, { status, tabId });
 }
 
-async function runMonitorCycle() {
+async function runMonitorCycleOnce() {
   const state = await readMonitorState();
   if (!state.enabled || state.tabId === null) {
     return;
@@ -428,10 +385,8 @@ async function runMonitorCycle() {
   }
 
   if (!isLuxMedUrl(tab.url ?? "")) {
-    await setMonitorState({
-      pendingStart: false,
-      status: "page-not-detected",
-      resultPageReady: false,
+    await dispatchMonitorEvent(EVENT.PAGE_NOT_DETECTED, {
+      tabId: state.tabId,
       error: "Otwórz stronę Lux Med. Ponowię sprawdzanie."
     });
     await scheduleNextCheck();
@@ -448,7 +403,7 @@ async function runMonitorCycle() {
       type: "CHECK_AND_REFRESH"
     });
     const shouldRefreshNoTerms =
-      state.status === "no-terms" &&
+      state.status === STATUS.NO_TERMS &&
       !pageState?.hasRecentSearch &&
       !pageState?.hasSearchForm &&
       !pageState?.isSubmittingSearch &&
@@ -458,7 +413,7 @@ async function runMonitorCycle() {
     if (shouldRefreshNoTerms) {
       await handlePageStatus(pageState, state.tabId, { scheduleCheck: false });
       const currentState = await readMonitorState();
-      if (!currentState.enabled || currentState.status !== "no-terms") {
+      if (!currentState.enabled || currentState.status !== STATUS.NO_TERMS) {
         return;
       }
 
@@ -469,11 +424,7 @@ async function runMonitorCycle() {
         throw new Error("Nie udało się przygotować automatycznego odświeżenia.");
       }
 
-      await setMonitorState({
-        status: "refreshing",
-        resultPageReady: false,
-        lastRefreshAt: Date.now()
-      });
+      await dispatchMonitorEvent(EVENT.REFRESHING, { tabId: state.tabId });
       await scheduleNextCheck();
       await chrome.tabs.reload(state.tabId);
       return;
@@ -489,14 +440,26 @@ async function runMonitorCycle() {
     } catch {
       // The content script may be unavailable if the tab navigated away.
     }
-    await setMonitorState({
-      pendingStart: false,
-      status: "refresh-error",
-      resultPageReady: false,
-      error: error instanceof Error ? error.message : String(error),
-      lastRefreshAt: Date.now()
+    await dispatchMonitorEvent(EVENT.REFRESH_FAILED, {
+      tabId: state.tabId,
+      error: error instanceof Error ? error.message : String(error)
     });
     await scheduleNextCheck();
+  }
+}
+
+let monitorCycleRunning = false;
+
+async function runMonitorCycle() {
+  if (monitorCycleRunning) {
+    return;
+  }
+
+  monitorCycleRunning = true;
+  try {
+    await runMonitorCycleOnce();
+  } finally {
+    monitorCycleRunning = false;
   }
 }
 
@@ -534,17 +497,7 @@ async function startMonitor(tabId) {
   }
 
   await chrome.alarms.clear(REFRESH_ALARM);
-  await setMonitorState({
-    enabled: true,
-    pendingStart: true,
-    resultPageReady: false,
-    tabId: tab.id,
-    status: "checking",
-    lastAvailability: "unknown",
-    lastCheckedAt: null,
-    lastRefreshAt: null,
-    error: null
-  });
+  await dispatchMonitorEvent(EVENT.START, { tabId: tab.id });
   await scheduleNextCheck();
 
   try {
@@ -560,13 +513,9 @@ async function startMonitor(tabId) {
       error instanceof Error
         ? error.message
         : "Nie udało się rozpocząć wyszukiwania.";
-    await setMonitorState({
-      enabled: true,
-      pendingStart: false,
-      resultPageReady: false,
-      status: "page-not-detected",
-      error: `${message} Ponowię sprawdzanie.`,
-      lastCheckedAt: Date.now()
+    await dispatchMonitorEvent(EVENT.START_FAILED, {
+      tabId: tab.id,
+      error: `${message} Ponowię sprawdzanie.`
     });
     await scheduleNextCheck();
     return { ok: true, pending: true };
@@ -604,13 +553,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           (state.enabled || state.pendingStart) &&
           state.tabId === sender.tab?.id
         ) {
-          await setMonitorState({
-            enabled: true,
-            pendingStart: false,
-            resultPageReady: false,
-            status: "search-error",
-            error: `${message.error} Ponowię sprawdzanie.`,
-            lastCheckedAt: Date.now()
+          await dispatchMonitorEvent(EVENT.SEARCH_FAILED, {
+            tabId: sender.tab.id,
+            error: `${message.error} Ponowię sprawdzanie.`
           });
           await scheduleNextCheck();
         }
@@ -687,9 +632,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       return;
     }
 
-    return setMonitorState({
-      resultPageReady: false
-    });
+    return dispatchMonitorEvent(EVENT.RESULT_PAGE_INVALIDATED, { tabId });
   });
 });
 

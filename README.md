@@ -30,10 +30,17 @@ ostrzeżenie `beforeunload`; ręczna nawigacja nadal zachowuje ostrzeżenia stro
 ## Struktura kodu
 
 - `scripts/background.js` obsługuje zdarzenia Chrome i koordynuje monitorowanie.
+- `scripts/monitor-machine.js` definiuje stany monitora oraz przejścia
+  wywoływane zdarzeniami.
 - `scripts/monitor-store.js` przechowuje stan monitora i ustawienia lekarzy.
 - `scripts/detector.js` rozpoznaje stronę i stan wyników wyszukiwania.
 - `scripts/doctor-filter.js` pobiera listę lekarzy i ustawia ich filtry.
 - `scripts/content.js` koordynuje działania na stronie i raportuje jej stan.
+
+`monitor-machine.js` klasyfikuje sygnały strony i obsługuje przejścia stanów.
+`content.js` utrzymuje osobne fazy operacji DOM, takie jak wybór usługi i
+wysyłanie formularza. Wywołania Chrome i DOM pozostają efektami orkiestracji,
+a popup korzysta ze wspólnych stałych statusów.
 
 ## Wykrywanie terminów
 

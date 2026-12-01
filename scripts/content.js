@@ -10,20 +10,126 @@
   const SKIP_APPOINTMENT_PROMPT_SETTLE_DELAY_MS = 2000;
   const SEARCH_BUTTON_READY_WAIT_MS = 15000;
   const SEARCH_SUBMISSION_RETRY_DELAY_MS = 60 * 1000;
+  const SERVICE_PHASE = Object.freeze({
+    IDLE: "idle",
+    SELECTING: "selecting",
+    SELECTED: "selected"
+  });
+  const SEARCH_PHASE = Object.freeze({
+    IDLE: "idle",
+    CONFIGURING: "configuring",
+    REQUESTED: "requested",
+    RETRY_WAIT: "retry-wait",
+    SUBMITTED: "submitted",
+    AWAITING_RESULTS: "awaiting-results"
+  });
+  const FLOW_EVENT = Object.freeze({
+    BEGIN_SERVICE_SELECTION: "BEGIN_SERVICE_SELECTION",
+    SERVICE_CLICKED: "SERVICE_CLICKED",
+    SERVICE_SELECTION_FINISHED: "SERVICE_SELECTION_FINISHED",
+    SERVICE_SELECTION_FAILED: "SERVICE_SELECTION_FAILED",
+    BEGIN_SEARCH_CONFIGURATION: "BEGIN_SEARCH_CONFIGURATION",
+    SEARCH_CONFIGURATION_FAILED: "SEARCH_CONFIGURATION_FAILED",
+    REQUEST_SEARCH: "REQUEST_SEARCH",
+    FORCE_SEARCH_REQUEST: "FORCE_SEARCH_REQUEST",
+    SCHEDULE_SEARCH_RETRY: "SCHEDULE_SEARCH_RETRY",
+    SEARCH_RETRY_READY: "SEARCH_RETRY_READY",
+    SEARCH_SUBMITTED: "SEARCH_SUBMITTED",
+    SEARCH_SUBMISSION_FAILED: "SEARCH_SUBMISSION_FAILED",
+    SEARCH_RESULT_OBSERVED: "SEARCH_RESULT_OBSERVED",
+    SEARCH_SUBMISSION_TIMED_OUT: "SEARCH_SUBMISSION_TIMED_OUT"
+  });
   const doctorFilter = globalThis.LuxMedDoctorFilter;
   let lastReportedState = "";
   let observer;
   let pageUpdateRevision = 0;
   let pageReportScheduled = false;
-  let recentSearchClickAttempted = false;
-  let shouldSubmitSearch = false;
-  let searchSubmitScheduled = false;
-  let searchSubmitAttempted = false;
-  let searchSubmissionPending = false;
-  let searchSubmissionStartedAt = 0;
-  let recentSearchFlowActive = false;
+  const flow = {
+    servicePhase: SERVICE_PHASE.IDLE,
+    serviceClicked: false,
+    searchPhase: SEARCH_PHASE.IDLE,
+    searchStartedAt: 0,
+    allowSearchRetryWhenStopped: false
+  };
   let skipPromptDismissalPromise = null;
-  let allowSearchRetryWhenStopped = false;
+
+  function transitionFlow(event) {
+    switch (event) {
+      case FLOW_EVENT.BEGIN_SERVICE_SELECTION:
+        flow.servicePhase = SERVICE_PHASE.SELECTING;
+        return;
+      case FLOW_EVENT.SERVICE_CLICKED:
+        flow.serviceClicked = true;
+        return;
+      case FLOW_EVENT.SERVICE_SELECTION_FINISHED:
+        flow.serviceClicked = true;
+        flow.servicePhase = SERVICE_PHASE.SELECTED;
+        return;
+      case FLOW_EVENT.SERVICE_SELECTION_FAILED:
+        flow.servicePhase = flow.serviceClicked
+          ? SERVICE_PHASE.SELECTED
+          : SERVICE_PHASE.IDLE;
+        return;
+      case FLOW_EVENT.BEGIN_SEARCH_CONFIGURATION:
+        if (
+          flow.servicePhase === SERVICE_PHASE.SELECTING ||
+          flow.searchPhase === SEARCH_PHASE.CONFIGURING
+        ) {
+          return false;
+        }
+        flow.searchPhase = SEARCH_PHASE.CONFIGURING;
+        return true;
+      case FLOW_EVENT.SEARCH_CONFIGURATION_FAILED:
+        if (flow.searchPhase === SEARCH_PHASE.CONFIGURING) {
+          flow.searchPhase = SEARCH_PHASE.IDLE;
+        }
+        return;
+      case FLOW_EVENT.REQUEST_SEARCH:
+        if (
+          flow.searchPhase === SEARCH_PHASE.SUBMITTED ||
+          flow.searchPhase === SEARCH_PHASE.AWAITING_RESULTS
+        ) {
+          return;
+        }
+        flow.searchPhase = SEARCH_PHASE.REQUESTED;
+        flow.allowSearchRetryWhenStopped = true;
+        return;
+      case FLOW_EVENT.FORCE_SEARCH_REQUEST:
+        flow.searchPhase = SEARCH_PHASE.REQUESTED;
+        flow.allowSearchRetryWhenStopped = true;
+        return;
+      case FLOW_EVENT.SCHEDULE_SEARCH_RETRY:
+        if (flow.searchPhase === SEARCH_PHASE.REQUESTED) {
+          flow.searchPhase = SEARCH_PHASE.RETRY_WAIT;
+        }
+        return;
+      case FLOW_EVENT.SEARCH_RETRY_READY:
+        if (flow.searchPhase === SEARCH_PHASE.RETRY_WAIT) {
+          flow.searchPhase = SEARCH_PHASE.REQUESTED;
+        }
+        return;
+      case FLOW_EVENT.SEARCH_SUBMITTED:
+        flow.searchPhase = SEARCH_PHASE.SUBMITTED;
+        flow.searchStartedAt = Date.now();
+        flow.allowSearchRetryWhenStopped = false;
+        return;
+      case FLOW_EVENT.SEARCH_SUBMISSION_FAILED:
+        flow.searchPhase = SEARCH_PHASE.REQUESTED;
+        flow.searchStartedAt = 0;
+        return;
+      case FLOW_EVENT.SEARCH_RESULT_OBSERVED:
+        if (flow.searchPhase === SEARCH_PHASE.SUBMITTED) {
+          flow.searchPhase = SEARCH_PHASE.AWAITING_RESULTS;
+        }
+        return;
+      case FLOW_EVENT.SEARCH_SUBMISSION_TIMED_OUT:
+        flow.searchPhase = SEARCH_PHASE.IDLE;
+        flow.searchStartedAt = 0;
+        return;
+      default:
+        throw new Error(`Unknown content flow event: ${event}`);
+    }
+  }
 
   function waitForBackgroundDelay(type) {
     return new Promise((resolve, reject) => {
@@ -135,31 +241,31 @@
     const searchButton = findSearchButton();
     const hasSearchButton = Boolean(searchButton);
     if (
-      searchSubmissionPending &&
+      flow.searchPhase === SEARCH_PHASE.SUBMITTED &&
       (detectedState.hasNoTermsMessage ||
         detectedState.hasAppointmentCue ||
         (!hasSearchButton && detectedState.hasAppointmentRoute))
     ) {
-      searchSubmissionPending = false;
+      transitionFlow(FLOW_EVENT.SEARCH_RESULT_OBSERVED);
     }
     if (
-      searchSubmitAttempted &&
+      [SEARCH_PHASE.SUBMITTED, SEARCH_PHASE.AWAITING_RESULTS].includes(
+        flow.searchPhase
+      ) &&
       hasSearchButton &&
       !searchButton.disabled &&
       !detectedState.hasResultsReady &&
       !detectedState.hasNoTermsMessage &&
-      Date.now() - searchSubmissionStartedAt >=
+      Date.now() - flow.searchStartedAt >=
         SEARCH_SUBMISSION_RETRY_DELAY_MS
     ) {
-      searchSubmissionPending = false;
-      searchSubmitAttempted = false;
-      searchSubmissionStartedAt = 0;
+      transitionFlow(FLOW_EVENT.SEARCH_SUBMISSION_TIMED_OUT);
     }
 
     return {
       ...detectedState,
       hasSkipAppointmentPrompt: Boolean(getSkipAppointmentPromptButton()),
-      isSelectingService: recentSearchFlowActive,
+      isSelectingService: flow.servicePhase === SERVICE_PHASE.SELECTING,
       hasRecentSearch: Boolean(
         recentSearchButton &&
         !recentSearchButton.disabled &&
@@ -169,7 +275,7 @@
         hasSearchButton && !detectedState.hasResultsReady
       ),
       hasDoctorField: Boolean(doctorFilter.getDoctorInput()),
-      isSubmittingSearch: searchSubmissionPending
+      isSubmittingSearch: flow.searchPhase === SEARCH_PHASE.SUBMITTED
     };
   }
 
@@ -292,18 +398,18 @@
   }
 
   function retrySearchWhenReady() {
-    if (searchSubmitScheduled) {
+    if (flow.searchPhase === SEARCH_PHASE.RETRY_WAIT) {
       return;
     }
 
-    searchSubmitScheduled = true;
+    transitionFlow(FLOW_EVENT.SCHEDULE_SEARCH_RETRY);
     chrome.runtime.sendMessage(
       {
         type: "WAIT_BEFORE_SEARCH",
-        allowWhenStopped: allowSearchRetryWhenStopped
+        allowWhenStopped: flow.allowSearchRetryWhenStopped
       },
       (response) => {
-        searchSubmitScheduled = false;
+        transitionFlow(FLOW_EVENT.SEARCH_RETRY_READY);
         const error = chrome.runtime.lastError;
         if (error) {
           reportFlowError(error);
@@ -318,11 +424,7 @@
   }
 
   function submitSearchIfReady() {
-    if (
-      !shouldSubmitSearch ||
-      searchSubmitAttempted ||
-      searchSubmitScheduled
-    ) {
+    if (flow.searchPhase !== SEARCH_PHASE.REQUESTED) {
       return;
     }
 
@@ -338,17 +440,11 @@
       return;
     }
 
-    searchSubmitAttempted = true;
-    shouldSubmitSearch = false;
-    allowSearchRetryWhenStopped = false;
-    searchSubmissionPending = true;
-    searchSubmissionStartedAt = Date.now();
+    transitionFlow(FLOW_EVENT.SEARCH_SUBMITTED);
     try {
       activateSearchButton(searchButton);
     } catch (error) {
-      searchSubmitAttempted = false;
-      searchSubmissionPending = false;
-      shouldSubmitSearch = true;
+      transitionFlow(FLOW_EVENT.SEARCH_SUBMISSION_FAILED);
       reportFlowError(error);
       return;
     }
@@ -419,13 +515,13 @@
     }
 
     if (message.type === "SELECT_RECENT_SEARCH") {
-      if (recentSearchFlowActive) {
+      if (flow.servicePhase === SERVICE_PHASE.SELECTING) {
         sendResponse({ ok: true, inProgress: true });
         return false;
       }
 
       const recentSearchButton = getRecentSearchButton();
-      if (!recentSearchClickAttempted) {
+      if (!flow.serviceClicked) {
         if (
           !(recentSearchButton instanceof HTMLButtonElement) ||
           recentSearchButton.disabled ||
@@ -437,14 +533,15 @@
           });
           return false;
         }
-
-        recentSearchClickAttempted = true;
-        recentSearchButton.click();
       }
 
-      recentSearchFlowActive = true;
+      transitionFlow(FLOW_EVENT.BEGIN_SERVICE_SELECTION);
       void (async () => {
         try {
+          if (!flow.serviceClicked) {
+            recentSearchButton.click();
+            transitionFlow(FLOW_EVENT.SERVICE_CLICKED);
+          }
           const promptDismissal = dismissSkipAppointmentPrompt();
           await new Promise((resolve) =>
             setTimeout(resolve, RECENT_SEARCH_SELECTION_DELAY_MS)
@@ -463,17 +560,16 @@
           } else {
             await doctorFilter.clearDoctorSelection();
           }
-          allowSearchRetryWhenStopped = true;
-          shouldSubmitSearch = true;
+          transitionFlow(FLOW_EVENT.SERVICE_SELECTION_FINISHED);
+          transitionFlow(FLOW_EVENT.REQUEST_SEARCH);
           submitSearchIfReady();
-          recentSearchFlowActive = false;
           reportPageState();
           sendResponse({
             ok: true,
             serviceName: recentSearchButton?.textContent?.trim() ?? ""
           });
         } catch (error) {
-          recentSearchFlowActive = false;
+          transitionFlow(FLOW_EVENT.SERVICE_SELECTION_FAILED);
           reportPageState();
           sendResponse({
             ok: false,
@@ -485,8 +581,15 @@
     }
 
     if (message.type === "SUBMIT_SEARCH") {
-      if (searchSubmitAttempted) {
+      if (
+        flow.searchPhase === SEARCH_PHASE.SUBMITTED ||
+        flow.searchPhase === SEARCH_PHASE.AWAITING_RESULTS
+      ) {
         sendResponse({ ok: true, alreadySubmitted: true });
+        return false;
+      }
+      if (!transitionFlow(FLOW_EVENT.BEGIN_SEARCH_CONFIGURATION)) {
+        sendResponse({ ok: true, inProgress: true });
         return false;
       }
 
@@ -498,11 +601,11 @@
           } else {
             await doctorFilter.clearDoctorSelection();
           }
-          allowSearchRetryWhenStopped = true;
-          shouldSubmitSearch = true;
+          transitionFlow(FLOW_EVENT.REQUEST_SEARCH);
           submitSearchIfReady();
           sendResponse({ ok: true });
         } catch (error) {
+          transitionFlow(FLOW_EVENT.SEARCH_CONFIGURATION_FAILED);
           sendResponse({
             ok: false,
             error: error instanceof Error ? error.message : String(error)
@@ -525,15 +628,18 @@
     }
 
     if (message.type === "APPLY_DOCTORS") {
+      if (!transitionFlow(FLOW_EVENT.BEGIN_SEARCH_CONFIGURATION)) {
+        sendResponse({ ok: true, inProgress: true });
+        return false;
+      }
       void (async () => {
         try {
           await doctorFilter.applyDoctorSelection(message.doctors ?? []);
-          searchSubmitAttempted = false;
-          allowSearchRetryWhenStopped = true;
-          shouldSubmitSearch = true;
+          transitionFlow(FLOW_EVENT.FORCE_SEARCH_REQUEST);
           submitSearchIfReady();
           sendResponse({ ok: true });
         } catch (error) {
+          transitionFlow(FLOW_EVENT.SEARCH_CONFIGURATION_FAILED);
           sendResponse({
             ok: false,
             error: error instanceof Error ? error.message : String(error)

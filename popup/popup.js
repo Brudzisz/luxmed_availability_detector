@@ -6,20 +6,21 @@ const chooseDoctorsCheckbox = document.getElementById("choose-doctors");
 const doctorSelectionElement = document.getElementById("doctor-selection");
 const doctorMessageElement = document.getElementById("doctor-message");
 const doctorListElement = document.getElementById("doctor-list");
+const { STATUS } = globalThis.LuxMedMonitorMachine;
 
 const STATUS_TEXT = {
-  stopped: "Monitor jest wyłączony.",
+  [STATUS.STOPPED]: "Monitor jest wyłączony.",
   monitoring: "Monitor działa na karcie Lux Med.",
-  checking: "Sprawdzam dostępność terminów…",
-  "selecting-service": "Wybieram ostatnio wyszukiwaną usługę…",
-  searching: "Wyszukuję terminy…",
-  refreshing: "Odświeżam stronę…",
-  "search-error": "Wyszukiwanie nie powiodło się; monitor ponowi próbę.",
-  available: "Wykryto dostępny termin! Wybierz go na stronie.",
-  "no-terms": "Brak dostępnych terminów.",
-  "page-not-detected": "Nie rozpoznano etapu; monitor ponowi próbę.",
-  "audio-error": "Termin wykryty, ale nie udało się odtworzyć dźwięku.",
-  "refresh-error": "Odświeżenie nie powiodło się; monitor ponowi próbę."
+  [STATUS.CHECKING]: "Sprawdzam dostępność terminów…",
+  [STATUS.SELECTING_SERVICE]: "Wybieram ostatnio wyszukiwaną usługę…",
+  [STATUS.SEARCHING]: "Wyszukuję terminy…",
+  [STATUS.REFRESHING]: "Odświeżam stronę…",
+  [STATUS.SEARCH_ERROR]: "Wyszukiwanie nie powiodło się; monitor ponowi próbę.",
+  [STATUS.AVAILABLE]: "Wykryto dostępny termin! Wybierz go na stronie.",
+  [STATUS.NO_TERMS]: "Brak dostępnych terminów.",
+  [STATUS.PAGE_NOT_DETECTED]: "Nie rozpoznano etapu; monitor ponowi próbę.",
+  [STATUS.AUDIO_ERROR]: "Termin wykryty, ale nie udało się odtworzyć dźwięku.",
+  [STATUS.REFRESH_ERROR]: "Odświeżenie nie powiodło się; monitor ponowi próbę."
 };
 
 let availableDoctors = [];
@@ -29,35 +30,37 @@ let activeTabId = null;
 let activeTabIsLuxMed = false;
 
 function displayStatus(state) {
-  const savedStatus = state.status ?? "stopped";
+  const savedStatus = state.status ?? STATUS.STOPPED;
   const isCurrentResultsPage =
     state.resultPageReady &&
     state.tabId === activeTabId &&
     activeTabIsLuxMed;
   const status =
-    ["available", "no-terms", "audio-error"].includes(savedStatus) &&
+    [STATUS.AVAILABLE, STATUS.NO_TERMS, STATUS.AUDIO_ERROR].includes(
+      savedStatus
+    ) &&
     !isCurrentResultsPage
       ? state.enabled
         ? "monitoring"
-        : "stopped"
+        : STATUS.STOPPED
       : savedStatus;
   const isError =
-    status === "page-not-detected" ||
-    status === "audio-error" ||
-    status === "refresh-error" ||
-    status === "search-error";
+    status === STATUS.PAGE_NOT_DETECTED ||
+    status === STATUS.AUDIO_ERROR ||
+    status === STATUS.REFRESH_ERROR ||
+    status === STATUS.SEARCH_ERROR;
   const statusMessage = state.pendingStart
     ? "Wyszukiwanie terminów. Monitor włączy się po wyświetleniu wyników."
-    : (status === "page-not-detected" ||
-        status === "audio-error" ||
-        status === "refresh-error" ||
-        status === "search-error") &&
+    : (status === STATUS.PAGE_NOT_DETECTED ||
+        status === STATUS.AUDIO_ERROR ||
+        status === STATUS.REFRESH_ERROR ||
+        status === STATUS.SEARCH_ERROR) &&
       state.error
     ? `${STATUS_TEXT[status]} ${state.error}`
     : STATUS_TEXT[status] ?? STATUS_TEXT.checking;
   statusElement.textContent = statusMessage;
   statusElement.dataset.state = isError ? "error" : status;
-  const isStarting = state.status === "checking" && !state.enabled;
+  const isStarting = state.status === STATUS.CHECKING && !state.enabled;
   startButton.disabled = state.enabled || state.pendingStart || isStarting;
   startButton.textContent = state.pendingStart
     ? "Wyszukiwanie terminów…"

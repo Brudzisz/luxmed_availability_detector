@@ -4,7 +4,7 @@
     pendingStart: false,
     resultPageReady: false,
     tabId: null,
-    status: "stopped",
+    status: globalThis.LuxMedMonitorMachine.STATUS.STOPPED,
     lastAvailability: "unknown",
     lastCheckedAt: null
   };
