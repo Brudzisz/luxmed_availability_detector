@@ -40,6 +40,7 @@
       ],
       "js": [
         "scripts/detector.js",
+        "scripts/doctor-filter.js",
         "scripts/content.js"
       ],
       "run_at": "document_idle"

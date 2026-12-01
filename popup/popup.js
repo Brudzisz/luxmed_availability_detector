@@ -2,63 +2,240 @@ const statusElement = document.getElementById("status");
 const lastCheckElement = document.getElementById("last-check");
 const startButton = document.getElementById("start");
 const stopButton = document.getElementById("stop");
+const chooseDoctorsCheckbox = document.getElementById("choose-doctors");
+const doctorSelectionElement = document.getElementById("doctor-selection");
+const doctorMessageElement = document.getElementById("doctor-message");
+const doctorListElement = document.getElementById("doctor-list");
 
 const STATUS_TEXT = {
   stopped: "Monitor jest wyłączony.",
+  monitoring: "Monitor działa na karcie Lux Med.",
   checking: "Sprawdzam dostępność terminów…",
   "selecting-service": "Wybieram ostatnio wyszukiwaną usługę…",
   searching: "Wyszukuję terminy…",
   refreshing: "Odświeżam stronę…",
-  "search-error": "Nie udało się wyszukać terminów.",
+  "search-error": "Wyszukiwanie nie powiodło się; monitor ponowi próbę.",
   available: "Wykryto dostępny termin! Wybierz go na stronie.",
   "no-terms": "Brak dostępnych terminów.",
-  "page-not-detected": "Nie wykryto strony wyboru terminu. Otwórz wyniki wyszukiwania.",
+  "page-not-detected": "Nie rozpoznano etapu; monitor ponowi próbę.",
   "audio-error": "Termin wykryty, ale nie udało się odtworzyć dźwięku.",
-  "refresh-error": "Nie udało się odświeżyć strony."
+  "refresh-error": "Odświeżenie nie powiodło się; monitor ponowi próbę."
 };
 
+let availableDoctors = [];
+let selectedDoctors = [];
+let doctorListLoading = false;
+let activeTabId = null;
+let activeTabIsLuxMed = false;
+
 function displayStatus(state) {
-  const status = state.status ?? "stopped";
+  const savedStatus = state.status ?? "stopped";
+  const isCurrentResultsPage =
+    state.resultPageReady &&
+    state.tabId === activeTabId &&
+    activeTabIsLuxMed;
+  const status =
+    ["available", "no-terms", "audio-error"].includes(savedStatus) &&
+    !isCurrentResultsPage
+      ? state.enabled
+        ? "monitoring"
+        : "stopped"
+      : savedStatus;
   const isError =
     status === "page-not-detected" ||
     status === "audio-error" ||
     status === "refresh-error" ||
     status === "search-error";
-  statusElement.textContent =
-    (status === "audio-error" ||
-      status === "refresh-error" ||
-      status === "search-error") &&
-    state.error
-      ? `${STATUS_TEXT[status]} ${state.error}`
-      : STATUS_TEXT[status] ?? STATUS_TEXT.checking;
+  const statusMessage = state.pendingStart
+    ? "Wyszukiwanie terminów. Monitor włączy się po wyświetleniu wyników."
+    : (status === "page-not-detected" ||
+        status === "audio-error" ||
+        status === "refresh-error" ||
+        status === "search-error") &&
+      state.error
+    ? `${STATUS_TEXT[status]} ${state.error}`
+    : STATUS_TEXT[status] ?? STATUS_TEXT.checking;
+  statusElement.textContent = statusMessage;
   statusElement.dataset.state = isError ? "error" : status;
-  startButton.disabled = state.enabled;
-  stopButton.disabled = !state.enabled;
+  const isStarting = state.status === "checking" && !state.enabled;
+  startButton.disabled = state.enabled || state.pendingStart || isStarting;
+  startButton.textContent = state.pendingStart
+    ? "Wyszukiwanie terminów…"
+    : isStarting
+      ? "Sprawdzam stronę…"
+      : "Zastosuj i włącz monitor";
+  stopButton.disabled = !state.enabled && !state.pendingStart;
   lastCheckElement.textContent = state.lastCheckedAt
     ? `Ostatnie sprawdzenie: ${new Date(state.lastCheckedAt).toLocaleTimeString("pl-PL")}`
     : "";
 }
 
-async function loadState() {
-  displayStatus(await chrome.runtime.sendMessage({ type: "GET_STATE" }));
+function displayDoctorMessage(message, isError = false) {
+  doctorMessageElement.textContent = message;
+  doctorMessageElement.dataset.state = isError ? "error" : "";
 }
 
-startButton.addEventListener("click", async () => {
-  startButton.disabled = true;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const result = await chrome.runtime.sendMessage({
-    type: "START_MONITOR",
-    tabId: tab?.id
-  });
-  if (!result?.ok) {
-    displayStatus({
-      status: "page-not-detected",
-      error: result?.error ?? "Nie udało się uruchomić monitorowania."
+function renderDoctors() {
+  doctorListElement.replaceChildren();
+  const doctors = [
+    ...availableDoctors,
+    ...selectedDoctors.filter((doctor) => !availableDoctors.includes(doctor))
+  ];
+
+  doctors.forEach((doctor, index) => {
+    const label = document.createElement("label");
+    label.className = "doctor-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = doctor;
+    checkbox.checked = selectedDoctors.includes(doctor);
+    checkbox.addEventListener("change", () => {
+      selectedDoctors = Array.from(
+        doctorListElement.querySelectorAll('input[type="checkbox"]:checked'),
+        (input) => input.value
+      );
+      void chrome.storage.local.set({
+        selectedDoctors,
+        doctorFilterConfigured: true
+      }).catch((error) => {
+        displayDoctorMessage(
+          error instanceof Error ? error.message : String(error),
+          true
+        );
+      });
     });
-    statusElement.textContent = result?.error ?? statusElement.textContent;
+
+    const name = document.createElement("span");
+    name.textContent = availableDoctors.includes(doctor)
+      ? doctor
+      : `${doctor} (niedostępny na tej stronie)`;
+    label.htmlFor = `doctor-${index}`;
+    checkbox.id = `doctor-${index}`;
+    label.append(checkbox, name);
+    doctorListElement.append(label);
+  });
+}
+
+async function getActiveLuxMedTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) {
+    throw new Error("Nie znaleziono aktywnej karty.");
+  }
+  return tab;
+}
+
+async function loadDoctors() {
+  doctorListLoading = true;
+  displayDoctorMessage("Pobieram listę lekarzy…");
+  try {
+    const tab = await getActiveLuxMedTab();
+    const result = await chrome.runtime.sendMessage({
+      type: "GET_DOCTORS",
+      tabId: tab.id
+    });
+    if (!result?.ok) {
+      throw new Error(result?.error ?? "Nie udało się pobrać listy lekarzy.");
+    }
+
+    availableDoctors = result.doctors;
+    renderDoctors();
+    displayDoctorMessage(
+      availableDoctors.length
+        ? `Znaleziono lekarzy: ${availableDoctors.length}.`
+        : "Nie znaleziono lekarzy na stronie."
+    );
+  } catch (error) {
+    displayDoctorMessage(
+      error instanceof Error ? error.message : String(error),
+      true
+    );
+  } finally {
+    doctorListLoading = false;
+  }
+}
+
+async function loadState() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  activeTabId = tab?.id ?? null;
+  try {
+    const hostname = new URL(tab?.url ?? "").hostname;
+    activeTabIsLuxMed =
+      hostname === "luxmed.pl" || hostname.endsWith(".luxmed.pl");
+  } catch {
+    activeTabIsLuxMed = false;
+  }
+  const state = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+  displayStatus(state);
+  return state;
+}
+
+chooseDoctorsCheckbox.addEventListener("change", async () => {
+  doctorSelectionElement.hidden = !chooseDoctorsCheckbox.checked;
+  try {
+    await chrome.storage.local.set({
+      doctorFilterConfigured: true,
+      doctorFilterEnabled: chooseDoctorsCheckbox.checked
+    });
+    if (chooseDoctorsCheckbox.checked) {
+      void loadDoctors();
+    }
+  } catch (error) {
+    displayDoctorMessage(
+      error instanceof Error ? error.message : String(error),
+      true
+    );
+  }
+});
+
+startButton.addEventListener("click", async () => {
+  if (chooseDoctorsCheckbox.checked && doctorListLoading) {
+    displayDoctorMessage("Poczekaj na załadowanie listy lekarzy.");
     return;
   }
-  await loadState();
+
+  startButton.disabled = true;
+  try {
+    await chrome.storage.local.set({
+      selectedDoctors,
+      doctorFilterEnabled: chooseDoctorsCheckbox.checked,
+      ...(chooseDoctorsCheckbox.checked
+        ? { doctorFilterConfigured: true }
+        : {})
+    });
+    const tab = await getActiveLuxMedTab();
+    const result = await chrome.runtime.sendMessage({
+      type: "START_MONITOR",
+      tabId: tab.id
+    });
+    if (!result?.ok) {
+      throw new Error(
+        result?.error ?? "Nie udało się uruchomić monitorowania."
+      );
+    }
+    const state = await loadState();
+    let doctorMessage = "";
+    if (state.pendingStart) {
+      doctorMessage =
+        "Wyszukiwanie rozpoczęte. Monitor włączy się po wyświetleniu wyników.";
+    } else if (state.enabled) {
+      doctorMessage = chooseDoctorsCheckbox.checked
+        ? "Wybór lekarzy zastosowano. Monitor jest włączony."
+        : "Monitor jest włączony.";
+    } else if (result.pending) {
+      doctorMessage =
+        "Wyszukiwanie rozpoczęte. Monitor włączy się po wyświetleniu wyników.";
+    }
+    displayDoctorMessage(doctorMessage);
+  } catch (error) {
+    displayDoctorMessage(
+      error instanceof Error ? error.message : String(error),
+      true
+    );
+    statusElement.textContent =
+      error instanceof Error ? error.message : String(error);
+    statusElement.dataset.state = "error";
+    startButton.disabled = false;
+  }
 });
 
 stopButton.addEventListener("click", async () => {
@@ -71,5 +248,31 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     displayStatus(changes.monitorState.newValue);
   }
 });
+
+void chrome.storage.local
+  .get([
+    "selectedDoctors",
+    "doctorFilterEnabled",
+    "doctorFilterConfigured"
+  ])
+  .then((settings) => {
+    selectedDoctors = Array.isArray(settings.selectedDoctors)
+      ? settings.selectedDoctors.filter((doctor) => typeof doctor === "string")
+      : [];
+    chooseDoctorsCheckbox.checked =
+      typeof settings.doctorFilterEnabled === "boolean"
+        ? settings.doctorFilterEnabled
+        : settings.doctorFilterConfigured === true &&
+          selectedDoctors.length > 0;
+    doctorSelectionElement.hidden = !chooseDoctorsCheckbox.checked;
+    renderDoctors();
+    if (chooseDoctorsCheckbox.checked) {
+      void loadDoctors();
+    } else if (selectedDoctors.length) {
+      displayDoctorMessage(
+        `Zapisany wybór lekarzy: ${selectedDoctors.length}.`
+      );
+    }
+  });
 
 void loadState();

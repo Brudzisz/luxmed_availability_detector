@@ -11,15 +11,29 @@ loguje użytkownika ani nie rezerwuje wizyt.
 1. Otwórz `chrome://extensions` w Chrome.
 2. Włącz **Tryb dewelopera**.
 3. Wybierz **Załaduj rozpakowane** i wskaż katalog tego projektu.
-4. Zaloguj się do Lux Med i przejdź do wyników wyszukiwania terminów.
-5. Kliknij ikonę rozszerzenia i wybierz **Włącz monitor**.
+4. Zaloguj się do Lux Med i otwórz formularz wyszukiwania, w którym widoczne
+   jest pole **Dowolny lekarz**.
+5. Kliknij ikonę rozszerzenia. Opcjonalnie zaznacz **Wybierz lekarzy**,
+   poczekaj na rozwinięcie listy i wybierz jednego lub kilku lekarzy.
+6. Kliknij **Zastosuj i włącz monitor**. Rozszerzenie rozpozna bieżący etap,
+   wznowi właściwe działanie i będzie monitorować wyniki.
 
-Po wykryciu braku terminów monitor czeka minutę, odświeża stronę i wznawia
-wyszukiwanie ostatniej usługi. Cykl powtarza się, dopóki nadal nie ma terminów.
-Po wykryciu dostępności odtwarza sygnał i zatrzymuje automatyczne odświeżanie.
-Kartę można pozostawić w tle. Przy automatycznym odświeżeniu rozszerzenie
-jednorazowo pomija ostrzeżenie `beforeunload`; ręczna nawigacja nadal zachowuje
-ostrzeżenia strony.
+Wybór lekarzy jest zachowywany między uruchomieniami rozszerzenia. Po wykryciu
+braku terminów monitor czeka minutę, odświeża stronę i wznawia wyszukiwanie
+ostatniej usługi z zapisanymi filtrami lekarzy. Jeśli nie rozpozna etapu lub
+krok się nie powiedzie, pokaże błąd i ponowi sprawdzanie co minutę. Monitor
+kończy się po wykryciu terminu albo po ręcznym zatrzymaniu. Po wykryciu
+dostępności odtwarza sygnał i zatrzymuje automatyczne odświeżanie. Kartę można
+pozostawić w tle. Przy automatycznym odświeżeniu rozszerzenie jednorazowo pomija
+ostrzeżenie `beforeunload`; ręczna nawigacja nadal zachowuje ostrzeżenia strony.
+
+## Struktura kodu
+
+- `scripts/background.js` obsługuje zdarzenia Chrome i koordynuje monitorowanie.
+- `scripts/monitor-store.js` przechowuje stan monitora i ustawienia lekarzy.
+- `scripts/detector.js` rozpoznaje stronę i stan wyników wyszukiwania.
+- `scripts/doctor-filter.js` pobiera listę lekarzy i ustawia ich filtry.
+- `scripts/content.js` koordynuje działania na stronie i raportuje jej stan.
 
 ## Wykrywanie terminów
 
@@ -30,9 +44,11 @@ dostępności wyników rozpoczyna się po wykryciu `div.card-body span` z tekste
 `x` lub `-`; nie ma dodatkowego sekundowego oczekiwania przed sprawdzeniem
 komunikatu o braku terminów. Jeśli Lux Med zmieni strukturę strony lub
 komunikat, może być konieczna aktualizacja reguł w `scripts/detector.js`. Po
-odświeżeniu lub uruchomieniu monitora na formularzu wyszukiwania rozszerzenie
-wybiera ostatnią usługę, jeśli jest widoczna, a następnie klika przycisk
-`button[type="submit"].btn-search`. Aktywny przycisk klika od razu; jeśli jest
-wyłączony, sprawdza go ponownie co sekundę i klika po uaktywnieniu.
+kliknięciu przycisku startu na formularzu rozszerzenie stosuje zapisane filtry
+lekarzy i rozpoczyna wyszukiwanie, bez ponownego wybierania usługi. Po
+automatycznym odświeżeniu przywraca ostatnią usługę, jeśli jest widoczna.
+Monitor pozostaje w stanie oczekiwania, aż strona wyników będzie gotowa.
+Przycisk `button[type="submit"].btn-search` klika od razu, jeśli jest aktywny;
+jeśli jest wyłączony, sprawdza go ponownie co sekundę i klika po uaktywnieniu.
 
 Monitor działa tylko w domenie `luxmed.pl` i jej subdomenach.

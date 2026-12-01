@@ -28,7 +28,8 @@
       "app-no-terms-info .no-terms-message"
     );
     const hasNoTermsMessage =
-      hasResultsReady && Boolean(noTermsElement);
+      hasResultsReady &&
+      Boolean(noTermsElement && noTermsElement.getClientRects().length > 0);
 
     const hasAppointmentCue = APPOINTMENT_CUES.some((cue) =>
       bodyText.includes(cue)
