@@ -157,6 +157,43 @@ async function playAlert() {
   }
 }
 
+async function openEmailDraft(tabId) {
+  const { emailNotificationEnabled, notificationEmail } =
+    await chrome.storage.local.get([
+      "emailNotificationEnabled",
+      "notificationEmail"
+    ]);
+  if (emailNotificationEnabled !== true) {
+    return;
+  }
+
+  const recipient =
+    typeof notificationEmail === "string" ? notificationEmail.trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    throw new Error(
+      "Włączono powiadomienie e-mail, ale adres odbiorcy jest nieprawidłowy."
+    );
+  }
+
+  const tab = await getTab(tabId);
+  if (!tab?.url) {
+    throw new Error("Nie udało się pobrać adresu strony z wykrytym terminem.");
+  }
+
+  const subject = "Wykryto dostępny termin w Lux Med";
+  const body = [
+    "Wykryto dostępny termin wizyty w Lux Med.",
+    "",
+    `Strona z wynikami: ${tab.url}`,
+    `Wykryto: ${new Date().toLocaleString("pl-PL")}`
+  ].join("\n");
+  const query = new URLSearchParams({ subject, body });
+  await chrome.tabs.create({
+    url: `mailto:${encodeURIComponent(recipient)}?${query}`,
+    active: false
+  });
+}
+
 async function restoreRecentSearch(tabId) {
   try {
     await dispatchMonitorEvent(EVENT.SERVICE_SELECTION_STARTED, { tabId });
@@ -268,6 +305,15 @@ async function handleAvailableSlots(state, tabId) {
 
   if (!shouldAlert) {
     return;
+  }
+
+  try {
+    await openEmailDraft(tabId);
+  } catch (error) {
+    await dispatchMonitorEvent(EVENT.EMAIL_FAILED, {
+      tabId,
+      error: error instanceof Error ? error.message : String(error)
+    });
   }
 
   try {

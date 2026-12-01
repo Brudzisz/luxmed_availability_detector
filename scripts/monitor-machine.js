@@ -10,7 +10,8 @@
     REFRESH_ERROR: "refresh-error",
     NO_TERMS: "no-terms",
     AVAILABLE: "available",
-    AUDIO_ERROR: "audio-error"
+    AUDIO_ERROR: "audio-error",
+    EMAIL_ERROR: "email-error"
   });
 
   const EVENT = Object.freeze({
@@ -27,6 +28,7 @@
     REFRESH_FAILED: "REFRESH_FAILED",
     AVAILABLE: "AVAILABLE",
     AUDIO_FAILED: "AUDIO_FAILED",
+    EMAIL_FAILED: "EMAIL_FAILED",
     INACTIVE_RESULT: "INACTIVE_RESULT",
     RESULT_PAGE_INVALIDATED: "RESULT_PAGE_INVALIDATED"
   });
@@ -245,12 +247,29 @@
           error: null
         });
       case EVENT.AUDIO_FAILED:
-        if (state.status !== STATUS.AVAILABLE || state.enabled) {
+        if (
+          ![STATUS.AVAILABLE, STATUS.EMAIL_ERROR].includes(state.status) ||
+          state.enabled
+        ) {
           return state;
         }
         return withTimestamp({
-          status: STATUS.AUDIO_ERROR,
-          error: event.error
+          status:
+            state.status === STATUS.EMAIL_ERROR
+              ? STATUS.EMAIL_ERROR
+              : STATUS.AUDIO_ERROR,
+          error: [state.error, event.error].filter(Boolean).join(" ")
+        });
+      case EVENT.EMAIL_FAILED:
+        if (
+          ![STATUS.AVAILABLE, STATUS.AUDIO_ERROR].includes(state.status) ||
+          state.enabled
+        ) {
+          return state;
+        }
+        return withTimestamp({
+          status: STATUS.EMAIL_ERROR,
+          error: [state.error, event.error].filter(Boolean).join(" ")
         });
       case EVENT.INACTIVE_RESULT:
         if (state.enabled || state.pendingStart) {

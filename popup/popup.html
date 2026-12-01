@@ -22,6 +22,28 @@
           <div id="doctor-list" class="doctor-list" role="group" aria-label="Wybór lekarzy"></div>
         </div>
       </section>
+      <section class="email-notification" aria-labelledby="email-heading">
+        <h2 id="email-heading">Powiadomienie e-mail</h2>
+        <label class="doctor-toggle">
+          <input id="email-notification-enabled" type="checkbox">
+          Otwórz szkic e-mail po wykryciu terminu
+        </label>
+        <label class="email-recipient-label" for="email-recipient">
+          Adres odbiorcy
+        </label>
+        <input
+          id="email-recipient"
+          type="email"
+          autocomplete="email"
+          required
+          placeholder="adres@example.com"
+          aria-describedby="email-message"
+          disabled
+        >
+        <p id="email-message" class="doctor-message" role="status" aria-live="polite">
+          Wysyłka wymaga zatwierdzenia w programie pocztowym.
+        </p>
+      </section>
       <div id="status" role="status" aria-live="polite">Sprawdzanie…</div>
       <p id="last-check" class="last-check"></p>
       <div class="actions">

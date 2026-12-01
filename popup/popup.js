@@ -6,6 +6,11 @@ const chooseDoctorsCheckbox = document.getElementById("choose-doctors");
 const doctorSelectionElement = document.getElementById("doctor-selection");
 const doctorMessageElement = document.getElementById("doctor-message");
 const doctorListElement = document.getElementById("doctor-list");
+const emailNotificationCheckbox = document.getElementById(
+  "email-notification-enabled"
+);
+const emailRecipientInput = document.getElementById("email-recipient");
+const emailMessageElement = document.getElementById("email-message");
 const { STATUS } = globalThis.LuxMedMonitorMachine;
 
 const STATUS_TEXT = {
@@ -20,6 +25,7 @@ const STATUS_TEXT = {
   [STATUS.NO_TERMS]: "Brak dostępnych terminów.",
   [STATUS.PAGE_NOT_DETECTED]: "Nie rozpoznano etapu; monitor ponowi próbę.",
   [STATUS.AUDIO_ERROR]: "Termin wykryty, ale nie udało się odtworzyć dźwięku.",
+  [STATUS.EMAIL_ERROR]: "Termin wykryty, ale nie udało się otworzyć szkicu e-maila.",
   [STATUS.REFRESH_ERROR]: "Odświeżenie nie powiodło się; monitor ponowi próbę."
 };
 
@@ -36,7 +42,11 @@ function displayStatus(state) {
     state.tabId === activeTabId &&
     activeTabIsLuxMed;
   const status =
-    [STATUS.AVAILABLE, STATUS.NO_TERMS, STATUS.AUDIO_ERROR].includes(
+    [
+      STATUS.AVAILABLE,
+      STATUS.NO_TERMS,
+      STATUS.AUDIO_ERROR
+    ].includes(
       savedStatus
     ) &&
     !isCurrentResultsPage
@@ -47,12 +57,14 @@ function displayStatus(state) {
   const isError =
     status === STATUS.PAGE_NOT_DETECTED ||
     status === STATUS.AUDIO_ERROR ||
+    status === STATUS.EMAIL_ERROR ||
     status === STATUS.REFRESH_ERROR ||
     status === STATUS.SEARCH_ERROR;
   const statusMessage = state.pendingStart
     ? "Wyszukiwanie terminów. Monitor włączy się po wyświetleniu wyników."
     : (status === STATUS.PAGE_NOT_DETECTED ||
         status === STATUS.AUDIO_ERROR ||
+        status === STATUS.EMAIL_ERROR ||
         status === STATUS.REFRESH_ERROR ||
         status === STATUS.SEARCH_ERROR) &&
       state.error
@@ -76,6 +88,23 @@ function displayStatus(state) {
 function displayDoctorMessage(message, isError = false) {
   doctorMessageElement.textContent = message;
   doctorMessageElement.dataset.state = isError ? "error" : "";
+}
+
+function displayEmailMessage(message, isError = false) {
+  emailMessageElement.textContent = message;
+  emailMessageElement.dataset.state = isError ? "error" : "";
+}
+
+async function saveEmailSettings() {
+  await chrome.storage.local.set({
+    emailNotificationEnabled: emailNotificationCheckbox.checked,
+    notificationEmail: emailRecipientInput.value.trim()
+  });
+  displayEmailMessage(
+    emailNotificationCheckbox.checked
+      ? "Szkic otworzy się po wykryciu terminu; wysłanie wymaga zatwierdzenia."
+      : "Powiadomienie e-mail jest wyłączone."
+  );
 }
 
 function renderDoctors() {
@@ -190,9 +219,34 @@ chooseDoctorsCheckbox.addEventListener("change", async () => {
   }
 });
 
+emailNotificationCheckbox.addEventListener("change", () => {
+  emailRecipientInput.disabled = !emailNotificationCheckbox.checked;
+  void saveEmailSettings().catch((error) => {
+    displayEmailMessage(
+      error instanceof Error ? error.message : String(error),
+      true
+    );
+  });
+});
+
+emailRecipientInput.addEventListener("change", () => {
+  void saveEmailSettings().catch((error) => {
+    displayEmailMessage(
+      error instanceof Error ? error.message : String(error),
+      true
+    );
+  });
+});
+
 startButton.addEventListener("click", async () => {
   if (chooseDoctorsCheckbox.checked && doctorListLoading) {
     displayDoctorMessage("Poczekaj na załadowanie listy lekarzy.");
+    return;
+  }
+
+  if (emailNotificationCheckbox.checked && !emailRecipientInput.checkValidity()) {
+    emailRecipientInput.reportValidity();
+    displayEmailMessage("Podaj prawidłowy adres odbiorcy.", true);
     return;
   }
 
@@ -201,6 +255,8 @@ startButton.addEventListener("click", async () => {
     await chrome.storage.local.set({
       selectedDoctors,
       doctorFilterEnabled: chooseDoctorsCheckbox.checked,
+      emailNotificationEnabled: emailNotificationCheckbox.checked,
+      notificationEmail: emailRecipientInput.value.trim(),
       ...(chooseDoctorsCheckbox.checked
         ? { doctorFilterConfigured: true }
         : {})
@@ -256,7 +312,9 @@ void chrome.storage.local
   .get([
     "selectedDoctors",
     "doctorFilterEnabled",
-    "doctorFilterConfigured"
+    "doctorFilterConfigured",
+    "emailNotificationEnabled",
+    "notificationEmail"
   ])
   .then((settings) => {
     selectedDoctors = Array.isArray(settings.selectedDoctors)
@@ -267,6 +325,18 @@ void chrome.storage.local
         ? settings.doctorFilterEnabled
         : settings.doctorFilterConfigured === true &&
           selectedDoctors.length > 0;
+    emailNotificationCheckbox.checked =
+      settings.emailNotificationEnabled === true;
+    emailRecipientInput.value =
+      typeof settings.notificationEmail === "string"
+        ? settings.notificationEmail
+        : "";
+    emailRecipientInput.disabled = !emailNotificationCheckbox.checked;
+    displayEmailMessage(
+      emailNotificationCheckbox.checked
+        ? "Szkic otworzy się po wykryciu terminu; wysłanie wymaga zatwierdzenia."
+        : "Powiadomienie e-mail jest wyłączone."
+    );
     doctorSelectionElement.hidden = !chooseDoctorsCheckbox.checked;
     renderDoctors();
     if (chooseDoctorsCheckbox.checked) {

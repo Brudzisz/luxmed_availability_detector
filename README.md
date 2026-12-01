@@ -27,6 +27,13 @@ dostępności odtwarza sygnał i zatrzymuje automatyczne odświeżanie. Kartę m
 pozostawić w tle. Przy automatycznym odświeżeniu rozszerzenie jednorazowo pomija
 ostrzeżenie `beforeunload`; ręczna nawigacja nadal zachowuje ostrzeżenia strony.
 
+Opcjonalnie w popupie można włączyć **Otwórz szkic e-mail po wykryciu terminu**
+i podać adres odbiorcy. Po wykryciu dostępności rozszerzenie otwiera w domyślnym
+programie pocztowym przygotowany szkic z linkiem do wyników. Wiadomość nie jest
+wysyłana automatycznie — trzeba ją zatwierdzić w programie pocztowym. Aby
+wysyłać e-maile bez potwierdzenia, potrzebny jest backend z usługą pocztową;
+klucza API nie należy umieszczać w rozszerzeniu.
+
 ## Struktura kodu
 
 - `scripts/background.js` obsługuje zdarzenia Chrome i koordynuje monitorowanie.
